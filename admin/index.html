@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 
 <head>
@@ -6,212 +6,16 @@
 	<meta name="viewport" content="width=device-width,initial-scale=1">
 	<meta name="robots" content="noindex, nofollow">
 	<title>管理后台</title>
-	<!-- CDN 镜像优选：jsDelivr 的默认域名在国内（尤其移动网络）常被阻断，所以不写死任何一个域名
-	     （写死只是把故障挪个地方），改为运行时并行探测：四个镜像同时探同一个 1KB 文件，谁先返回就用谁，
-	     三个资源全部从它加载。并发探测已经保证选中的是活的，因此不再保留逐级降级链。 -->
-	<script data-cfasync="false">
-		(function () {
-			'use strict';
-
-			var MIRRORS = ['https://testingcf.jsdelivr.net', 'https://gcore.jsdelivr.net', 'https://originfastly.jsdelivr.net', 'https://cdn.jsdelivr.net'];
-			var PROBE_PATH = '/npm/leaflet@1.9.4/package.json';   // 约 1KB，够小够快，且与实际资源同一个服务端
-			var PROBE_TIMEOUT_MS = 3000;
-			var ASSET_TIMEOUT_MS = 20000;                          // 仅用于兜住「一直不返回」，让 ready 有确定的结局
-			var QRCODE_PATH = '/npm/@keeex/qrcodejs-kx@1.0.2/qrcode.min.js';
-			var LEAFLET_CSS_PATH = '/npm/leaflet@1.9.4/dist/leaflet.css';
-			var LEAFLET_JS_PATH = '/npm/leaflet@1.9.4/dist/leaflet.js';
-
-			// 解析期同步抓自身当 DOM 锚点：注入的 <link> 插在它之后，就刚好排在页面自带那个巨型 <style> 前面。
-			// 页内 html.dark-mode .leaflet-popup-content-wrapper 等覆盖样式靠「后加载者胜出」压过 leaflet.css，
-			// 顺序反了会样式回归，所以不能简单 append 到 head 末尾。
-			var ANCHOR = document.currentScript || null;
-
-			var state = { qrcode: false, leaflet: false };
-			var settledCount = 0, TOTAL_TASKS = 3, resolveReady = null, reportedOnce = false;
-			var probeLog = [], mirror = null;
-			var probeDoneCount = 0, assetsDone = false;
-
-			window.__cdnLibs = { ready: new Promise(function (resolve) { resolveReady = resolve; }), mirror: null, loaded: state };
-
-			// ready 只 resolve 一次且永不 reject：调用方可以放心挂 then，不需要 catch
-			// 三个资源全部结算后顺手打一份诊断报告：此时每个资源的真实落点都已确定
-			function markSettled() {
-				settledCount = settledCount + 1;
-				if (settledCount >= TOTAL_TASKS) { assetsDone = true; resolveReady(); maybeReport(); }
-			}
-
-			// 报告要等「资源都结算完」且「探测都有结果」再打，否则慢的镜像会显示成未返回，
-			// 看上去像失败。探测本身有 3000ms 上限，所以最多多等这么久，不会挂住。
-			function maybeReport() {
-				if (!assetsDone || probeDoneCount < MIRRORS.length) return;
-				printReport();
-			}
-
-			// ===== 控制台诊断输出 =====
-			// 线上排查不必翻 Network 面板：这一条就说清了这次用的是哪个镜像、四个镜像各自多快。
-			// 任何时候想再看一遍：__cdnLibs.printReport()
-			function shortHost(base) { return base ? String(base).replace(/^https?:\/\//, '') : '—'; }
-
-			function padRight(text, width) {
-				var s = String(text);
-				while (s.length < width) s = s + ' ';
-				return s;
-			}
-
-			// 控制台是等宽字体，中文占两格：按「显示宽度」补齐，中英混排的列才真正对齐
-			function textWidth(text) {
-				var s = String(text), w = 0;
-				for (var i = 0; i < s.length; i = i + 1) {
-					w = w + (s.charCodeAt(i) > 0x2E80 ? 2 : 1);
-				}
-				return w;
-			}
-
-			function padLeft(text, width) {
-				var s = String(text);
-				while (textWidth(s) < width) s = ' ' + s;
-				return s;
-			}
-
-			function printReport() {
-				if (reportedOnce) return;
-				if (!window.console || !window.console.info) return;
-				reportedOnce = true;
-
-				// 成功的按延迟升序排前面，失败/未返回的排后面 —— 一眼就能看出这次为什么选了它
-				var list = [];
-				for (var i = 0; i < MIRRORS.length; i = i + 1) {
-					var hit = null;
-					for (var j = 0; j < probeLog.length; j = j + 1) {
-						if (probeLog[j].base === MIRRORS[i]) { hit = probeLog[j]; break; }
-					}
-					list.push({ base: MIRRORS[i], ok: !!(hit && hit.ok), ms: hit ? hit.ms : -1, seen: !!hit });
-				}
-				list.sort(function (a, b) {
-					if (a.ok !== b.ok) return a.ok ? -1 : 1;
-					if (a.ok && b.ok) return a.ms - b.ms;
-					return 0;
-				});
-
-				var lines = ['[jsDelivrCDN] 镜像优选结果 → ' + shortHost(mirror)];
-				for (var k = 0; k < list.length; k = k + 1) {
-					var item = list[k];
-					var status = item.ok ? (item.ms + 'ms') : (item.seen ? '失败/超时' : '未返回');
-					lines.push('  ' + (k + 1) + '. ' + padRight(shortHost(item.base), 27) + padLeft(status, 10) +
-						(item.base === mirror ? '   ← 使用中' : ''));
-				}
-				console.info(lines.join('\n'));
-			}
-
-			window.__cdnLibs.printReport = printReport;   // 手动复看：__cdnLibs.printReport()
-
-			// 并行竞速：4 个镜像同时探，第一个成功返回的立即胜出。不用 Promise.all —— 那等于等最慢的那个。
-			// 全部失败或超时则回调 null，退回 MIRRORS[0] 尽力而为：此时没有备选，失败即为功能降级。
-			function raceProbe(onWin) {
-				if (!window.fetch) { probeDoneCount = MIRRORS.length; onWin(null); return; }
-				var decided = false, pending = 0;
-				function win(base) { if (decided) return; decided = true; onWin(base); }
-				function lose() { pending = pending - 1; if (pending <= 0 && !decided) { decided = true; onWin(null); } }
-				for (var mi = 0; mi < MIRRORS.length; mi = mi + 1) {
-					(function (base) {
-						pending = pending + 1;
-						var probeStart = Date.now();
-						var finished = false, ctrl = null, timer = null;
-						function finish(ok) {
-							if (finished) return;
-							finished = true;
-							if (timer) { clearTimeout(timer); timer = null; }
-							// 无论胜负都记一条：报告里能看到 4 个镜像各自的真实往返耗时
-							probeLog.push({ base: base, ok: ok, ms: Date.now() - probeStart });
-							probeDoneCount = probeDoneCount + 1;
-							if (ok) win(base); else lose();
-							maybeReport();
-						}
-						try { if (typeof AbortController !== 'undefined') ctrl = new AbortController(); } catch (e0) { ctrl = null; }
-						timer = setTimeout(function () {           // 超时＝不可达，别让没响应的镜像拖住注入
-							if (ctrl) { try { ctrl.abort(); } catch (e1) { } }
-							finish(false);
-						}, PROBE_TIMEOUT_MS);
-						try {
-							// no-cors：通就算赢，不读内容，省掉预检与解析开销
-							window.fetch(base + PROBE_PATH, { mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: ctrl ? ctrl.signal : undefined })
-								.then(function () { finish(true); }, function () { finish(false); });
-						} catch (e2) { finish(false); }
-					})(MIRRORS[mi]);
-				}
-			}
-
-			// 单次加载：镜像已经由并发探测选定，这里只发一次请求，不做重试。
-			// 失败就如实降级（地图/二维码本轮不可用），不再有备选镜像可换。
-			function loadAsset(kind, path, label, flagKey) {
-				var el = document.createElement(kind === 'js' ? 'script' : 'link');
-				if (kind === 'js') {
-					el.async = false;                             // 与原有同步脚本保持一致的执行顺序
-					el.setAttribute('data-cfasync', 'false');      // 规避 Cloudflare Rocket Loader 改写
-					el.src = mirror + path;
-				} else {
-					el.rel = 'stylesheet';
-					el.href = mirror + path;
-				}
-
-				var done = false, timer = null;
-				function settle(ok) {
-					if (done) return;
-					done = true;
-					if (timer) { clearTimeout(timer); timer = null; }
-					if (ok) {
-						if (flagKey) state[flagKey] = true;
-					} else if (window.console && window.console.warn) {
-						console.warn('[jsDelivrCDN] 资源加载失败: ' + label + '（镜像 ' + mirror + '）');
-					}
-					markSettled();
-				}
-				el.onload = function () { settle(true); };
-				el.onerror = function () { settle(false); };
-				timer = setTimeout(function () { settle(false); }, ASSET_TIMEOUT_MS);
-
-				if (kind === 'js') {
-					(document.head || document.documentElement).appendChild(el);
-				} else if (ANCHOR && ANCHOR.parentNode) {
-					ANCHOR.parentNode.insertBefore(el, ANCHOR.nextSibling);   // 落在锚点之后、页面 <style> 之前
-				} else {
-					var headNode = document.head || document.documentElement;
-					headNode.insertBefore(el, headNode.getElementsByTagName('style')[0] || null);   // 兜底也守住层叠顺序
-				}
-			}
-
-			function injectAll(base) {
-				mirror = base;
-				window.__cdnLibs.mirror = base;
-				// CSS 先发起；层叠顺序由插入位置保证，与下载完成顺序无关
-				loadAsset('css', LEAFLET_CSS_PATH, 'leaflet.css', null);
-				loadAsset('js', QRCODE_PATH, 'qrcode.min.js', 'qrcode');
-				loadAsset('js', LEAFLET_JS_PATH, 'leaflet.js', 'leaflet');
-			}
-
-			function boot() {
-				raceProbe(function (winner) {
-					var chosen = winner || MIRRORS[0];
-					if (window.console && window.console.info) {
-						console.info('[jsDelivrCDN] 镜像选定 → ' + chosen + ' （' + (winner ? '并行探测胜出' : '探测无结果，退回首选') + '）');
-					}
-					injectAll(chosen);
-				});
-			}
-
-			try {
-				boot();
-			} catch (err) {
-				// 引导自身异常绝不能冒到全局（否则有白屏风险）：退回原始域名尽力而为
-				if (window.console && window.console.warn) console.warn('[jsDelivrCDN] 引导脚本异常，回退原始域名', err);
-				try {
-					injectAll(MIRRORS[MIRRORS.length - 1]);
-				} catch (e3) {
-					settledCount = TOTAL_TASKS;
-					resolveReady();   // 一个资源都没发出去，别让 ready 永远悬着
-				}
-			}
-		})();
+	<!-- 本地固定版本资源；页面仍由 Worker 域名提供，静态文件从自托管 Pages 拉取。 -->
+	<link rel="stylesheet" href="https://sofia0242.github.io/admin/vendor/leaflet/leaflet.css">
+	<script src="https://sofia0242.github.io/admin/vendor/qrcode.min.js"></script>
+	<script src="https://sofia0242.github.io/admin/vendor/leaflet/leaflet.js"></script>
+	<script>
+		window.__cdnLibs = {
+			ready: Promise.resolve(),
+			mirror: 'https://sofia0242.github.io',
+			loaded: { qrcode: typeof window.QRCode !== 'undefined', leaflet: typeof window.L !== 'undefined' }
+		};
 	</script>
 	<link rel="preconnect" href="https://fonts.googleapis.com">
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -40675,87 +40479,6 @@
 			networkCard.classList.add('has-flag-badge');
 		}
 
-		// JSONP 请求工具（用于无 CORS 的接口）
-		function createJsonpRequest(url, callbackParam, timeoutMs = NETWORK_API_TIMEOUT_MS) {
-			let settled = false;
-			let timeoutId = null;
-			let script = null;
-			let callbackScope = null;
-			let callbackKey = null;
-			let rejectPromise = null;
-
-			const cleanup = () => {
-				if (timeoutId) {
-					clearTimeout(timeoutId);
-					timeoutId = null;
-				}
-				if (script && script.parentNode) {
-					script.parentNode.removeChild(script);
-				}
-				if (callbackScope && callbackKey) {
-					try {
-						delete callbackScope[callbackKey];
-					} catch {
-						callbackScope[callbackKey] = undefined;
-					}
-				}
-			};
-
-			const promise = new Promise((resolve, reject) => {
-				rejectPromise = reject;
-
-				const finalize = (handler, value) => {
-					if (settled) return;
-					settled = true;
-					cleanup();
-					handler(value);
-				};
-
-				const callbackPath = `window.__EDT2_IP_TEST_.__${Date.now()}_${Math.floor(Math.random() * 1e16)}__`;
-				const callbackChain = callbackPath.replace(/^window\./, '').split('.');
-
-				callbackScope = window;
-				for (let i = 0; i < callbackChain.length - 1; i++) {
-					const key = callbackChain[i];
-					if (!callbackScope[key] || typeof callbackScope[key] !== 'object') {
-						callbackScope[key] = {};
-					}
-					callbackScope = callbackScope[key];
-				}
-				callbackKey = callbackChain[callbackChain.length - 1];
-				callbackScope[callbackKey] = payload => finalize(resolve, payload);
-
-				const requestUrl = new URL(url);
-				requestUrl.searchParams.set(callbackParam, callbackPath);
-				requestUrl.searchParams.set('_t', Date.now().toString());
-
-				script = document.createElement('script');
-				script.src = requestUrl.toString();
-				script.async = true;
-				script.referrerPolicy = 'no-referrer';
-				script.onerror = () => finalize(reject, new Error(`JSONP load failed: ${url}`));
-
-				timeoutId = setTimeout(() => {
-					finalize(reject, new Error(`JSONP timeout: ${url}`));
-				}, timeoutMs);
-
-				document.head.appendChild(script);
-			});
-
-			return {
-				promise,
-				cancel: () => {
-					if (!settled && rejectPromise) {
-						settled = true;
-						cleanup();
-						rejectPromise(new Error(`JSONP cancelled: ${url}`));
-					} else {
-						cleanup();
-					}
-				}
-			};
-		}
-
 		// 统一调用 IP 详情接口（按 IP 查询）
 		async function fetchIpInfoByIp(ip) {
 			const requestIp = String(ip || '').trim();
@@ -40807,24 +40530,6 @@
 		}
 
 		function createIpProbeRequestTask(sourceConfig) {
-			if (sourceConfig.type === 'jsonp') {
-				const jsonpTask = createJsonpRequest(sourceConfig.url, sourceConfig.callbackParam);
-				return {
-					cancel: jsonpTask.cancel,
-					promise: jsonpTask.promise.then(payload => {
-						const requestIp = String(sourceConfig.extractIp(payload) || '').trim();
-						if (!requestIp) {
-							throw new Error(`${sourceConfig.url} missing jsonp ip`);
-						}
-						return {
-							source: sourceConfig.url,
-							requestIp,
-							providerName: sourceConfig.name
-						};
-					})
-				};
-			}
-
 			if (sourceConfig.type === 'trace') {
 				const controller = new AbortController();
 				return {
@@ -40899,7 +40604,7 @@
 			}
 		}
 
-		// 获取国内测试数据（HEAD 优先，失败后再用 JSONP 兜底）
+		// 获取国内测试数据（通过普通 HTTP 请求竞速）
 		async function fetchIpipData() {
 			setStatus('status-ipip', 'loading');
 
@@ -41382,28 +41087,6 @@
 			};
 
 			const testSources = [
-				{
-					name: '谷歌(Google)',
-					createTask: () => {
-						const jsonpTask = createJsonpRequest(`https://jsonp-ip.appspot.com/?_t=${Date.now()}`, 'callback');
-						return {
-							cancel: jsonpTask.cancel,
-							promise: jsonpTask.promise.then(payload => {
-								const requestIp = String(payload?.ip || '').trim();
-								if (isInvalidOutsideEntryIp(requestIp)) {
-									if (requestIp === '0.0.0.0') {
-										throw new Error('google jsonp returned invalid ip 0.0.0.0');
-									}
-									throw new Error('google jsonp missing ip');
-								}
-								return {
-									providerName: '谷歌(Google)',
-									requestIp
-								};
-							})
-						};
-					}
-				},
 				{
 					name: '推特(X.com)',
 					createTask: () => {
