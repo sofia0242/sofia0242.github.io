@@ -52,8 +52,8 @@
         "TOKEN": "f7e5edd21765267b329ee3f8eca1a557"
     },
     "订阅转换配置": {
-        "SUBAPI": "https://subapi.cmliussss.net",
-        "SUBCONFIG": "https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/refs/heads/master/Clash/config/ACL4SSR_Online_Mini_MultiMode.ini",
+        "SUBAPI": "",
+        "SUBCONFIG": "",
         "SUBEMOJI": false,
         "SUBLIST": false,
         "UDP": false,
@@ -92,8 +92,6 @@
         "ChatID": "6946996027"
     },
     "CF": {
-        "Email": null,
-        "GlobalAPIKey": null,
         "AccountID": "6d7***************************90",
         "APIToken": "duN***********************************fs",
         "UsageAPI": null,

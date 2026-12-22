@@ -8501,7 +8501,6 @@
 		}
 
 		/* Cloudflare 配置部分样式 */
-		#cloudflareEmailSection,
 		#cloudflareAccountIDSection {
 			display: none
 		}
@@ -20512,20 +20511,7 @@
 				<select id="cloudflareAuthMethod" title="请求统计方案" onchange="updateCloudflareAuthMethod()">
 					<option id="usageapiOption" value="usageapi">UsageAPI（支持多账号统计）</option>
 					<option value="accountid">Account ID + API Token</option>
-					<option value="email">Email + Global API Key</option>
 				</select>
-			</div>
-
-			<!-- Email + Global API Key 方案 -->
-			<div id="cloudflareEmailSection">
-				<div class="form-group subapi-form-group">
-					<label>Email</label>
-					<input type="text" id="cloudflareEmail" placeholder="输入Cloudflare账户邮箱">
-				</div>
-				<div class="form-group subapi-form-group">
-					<label>Global API Key</label>
-					<input type="password" id="cloudflareGlobalAPIKey" placeholder="输入Global API Key">
-				</div>
 			</div>
 
 			<!-- Account ID + API Token 方案 -->
@@ -29520,7 +29506,7 @@
 						'Expires': '0'
 					}
 				});
-				if (!response.ok) throw new Error('加载配置失败');
+				if (!response.ok) throw new Error(await getHttpErrorMessage(response, '加载配置失败'));
 				currentConfig = await response.json();
 				originalConfig = JSON.parse(JSON.stringify(currentConfig));
 				renderUI();
@@ -29825,10 +29811,10 @@
 				if (response.ok) {
 					textarea.value = await response.text();
 				} else {
-					textarea.value = '';
+					throw new Error(await getHttpErrorMessage(response, '加载自定义 IP 失败'));
 				}
 			} catch (error) {
-				showToast('加载自定义IP失败', 'error');
+				showToast('加载自定义 IP 失败：' + error.message, 'error');
 				textarea.value = '';
 			} finally {
 				textarea.disabled = false;
@@ -33027,7 +33013,14 @@
 					body: JSON.stringify(currentConfig)
 				});
 
-				if (!response.ok) throw new Error('保存失败');
+				if (!response.ok) {
+					let detail = '';
+					try {
+						const result = await response.clone().json();
+						detail = result?.error || result?.message || '';
+					} catch (_) { }
+					throw new Error(detail || `保存失败（HTTP ${response.status}）`);
+				}
 
 				// 已落盘：同步基准配置，避免之后点模块「取消」把已保存的值回滚成旧值
 				originalConfig['连接复用'] = JSON.parse(JSON.stringify(xmuxConfig));
@@ -33050,7 +33043,7 @@
 						currentConfig['传输协议'] = previousTransport;
 					}
 				}
-				showToast('😢 ' + error.message + '，请检测网络环境，或关闭代理后再试！', 'error');
+				showToast('😢 连接复用设置保存失败：' + error.message, 'error');
 			} finally {
 				xmuxSaving = false;
 				setXmuxButtonsBusy(false);
@@ -34046,9 +34039,10 @@
 			if (mode === 'custom') {
 				const customIPs = document.getElementById('customIPs').value;
 				try {
-					await fetch('/admin/ADD.txt', { method: 'POST', body: customIPs });
+					const response = await fetch('/admin/ADD.txt', { method: 'POST', body: customIPs });
+					if (!response.ok) throw new Error(await getHttpErrorMessage(response, '保存自定义 IP 失败'));
 				} catch (error) {
-					showToast('保存自定义IP失败', 'error');
+					showToast('保存自定义 IP 失败：' + error.message, 'error');
 					return;
 				}
 			}
@@ -34488,12 +34482,12 @@
 					body: JSON.stringify(currentConfig)
 				});
 
-				if (!response.ok) throw new Error('保存失败');
+				if (!response.ok) throw new Error(await getHttpErrorMessage(response, '保存配置失败'));
 				showToast('✅ 配置已保存，请更新订阅，才能获取最新节点内容！', 'success');
 				modifiedSections.delete(section);
 				updateButtonStates();
 			} catch (error) {
-				showToast('😢 ' + error.message + '，请检测网络环境，或关闭代理后再试！', 'error');
+				showToast('😢 配置保存失败：' + error.message, 'error');
 			}
 		}
 
@@ -34677,7 +34671,7 @@
 		async function confirmReset() {
 			try {
 				const response = await fetch('/admin/init');
-				if (!response.ok) throw new Error('重置失败');
+				if (!response.ok) throw new Error(await getHttpErrorMessage(response, '重置配置失败'));
 
 				closeResetModal();
 				showToast('配置已重置为默认值', 'success');
@@ -34950,6 +34944,21 @@
 				toast.classList.remove('show');
 				setTimeout(() => toast.remove(), 300);
 			}, 3000);
+		}
+
+		// HTTP 非成功响应优先显示后端返回的真实错误；非 JSON 响应显示状态码，避免误报为网络故障。
+		async function getHttpErrorMessage(response, fallback = '请求失败') {
+			let detail = '';
+			try {
+				const data = await response.clone().json();
+				for (const value of [data?.error, data?.msg, data?.message]) {
+					if (typeof value === 'string' && value.trim()) {
+						detail = value.trim();
+						break;
+					}
+				}
+			} catch (_) { }
+			return detail || `${fallback}（HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}）`;
 		}
 
 		// UUID easter egg
@@ -35878,6 +35887,10 @@
 			});
 		}
 		// 日志类型翻译
+		function escapeLogHtml(value) {
+			return String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+		}
+
 		function translateLogType(type, ua = '') {
 			// 如果是 Get_SUB 类型，检查 UA 是否包含 subconverter
 			if (type === 'Get_SUB') {
@@ -35931,7 +35944,7 @@
 						'Expires': '0'
 					}
 				});
-				if (!response.ok) throw new Error('加载日志失败');
+				if (!response.ok) throw new Error(await getHttpErrorMessage(response, '加载日志失败'));
 				const logs = await response.json();
 				logsLoaded = true;
 
@@ -35965,10 +35978,10 @@
 
 					if (isMobile) {
 						// 移动设备：不显示地区
-						html += `<tr style="border-bottom: 1px solid #f3f4f6;"><td style="padding: 10px; font-size: 12px;">${timeStr}</td><td style="padding: 10px; font-family: monospace; font-size: 12px;">${ip}</td><td style="padding: 10px;"><span style="display: inline-block; padding: 4px 12px; border-radius: 4px; font-size: 12px; color: #fff; background-color: ${logType.color};">${logType.text}</span></td></tr>`;
+						html += `<tr style="border-bottom: 1px solid #f3f4f6;"><td style="padding: 10px; font-size: 12px;">${escapeLogHtml(timeStr)}</td><td style="padding: 10px; font-family: monospace; font-size: 12px;">${escapeLogHtml(ip)}</td><td style="padding: 10px;"><span style="display: inline-block; padding: 4px 12px; border-radius: 4px; font-size: 12px; color: #fff; background-color: ${escapeLogHtml(logType.color)};">${escapeLogHtml(logType.text)}</span></td></tr>`;
 					} else {
 						// 桌面设备：显示地区
-						html += `<tr style="border-bottom: 1px solid #f3f4f6;"><td style="padding: 10px;">${timeStr}</td><td style="padding: 10px; font-family: monospace; font-size: 12px;">${ip}</td><td style="padding: 10px;">${cc}</td><td style="padding: 10px;"><span style="display: inline-block; padding: 4px 12px; border-radius: 4px; font-size: 12px; color: #fff; background-color: ${logType.color};">${logType.text}</span></td></tr>`;
+						html += `<tr style="border-bottom: 1px solid #f3f4f6;"><td style="padding: 10px;">${escapeLogHtml(timeStr)}</td><td style="padding: 10px; font-family: monospace; font-size: 12px;">${escapeLogHtml(ip)}</td><td style="padding: 10px;">${escapeLogHtml(cc)}</td><td style="padding: 10px;"><span style="display: inline-block; padding: 4px 12px; border-radius: 4px; font-size: 12px; color: #fff; background-color: ${escapeLogHtml(logType.color)};">${escapeLogHtml(logType.text)}</span></td></tr>`;
 					}
 				});
 
@@ -35976,7 +35989,7 @@
 				container.innerHTML = html;
 			} catch (error) {
 				const container = document.getElementById('logsContainer');
-				container.innerHTML = `<div style="text-align: center; padding: 20px; color: #ef4444;">加载日志失败: ${error.message}</div>`;
+				container.innerHTML = `<div style="text-align: center; padding: 20px; color: #ef4444;">加载日志失败: ${escapeLogHtml(error.message)}</div>`;
 			}
 		}
 
@@ -35990,7 +36003,7 @@
 						'Expires': '0'
 					}
 				});
-				if (!response.ok) throw new Error('加载日志失败');
+				if (!response.ok) throw new Error(await getHttpErrorMessage(response, '加载日志失败'));
 				const logs = await response.json();
 
 				// 按时间从新到旧排序
@@ -36010,7 +36023,7 @@
 					const url = log.URL || '无';
 					const ua = log.UA ? log.UA.substring(0, 60) : '无';
 
-					html += `<tr style="border-bottom: 1px solid #f3f4f6;"><td style="text-align: left; padding: 8px; white-space: nowrap; width: 160px; font-size: 11px;">${timeStr}</td><td style="text-align: left; padding: 8px; font-family: monospace; font-size: 10px; white-space: nowrap; width: 120px; word-break: break-word;">${ip}</td><td style="text-align: left; padding: 8px; white-space: nowrap; width: 80px; font-size: 11px;">${cc}</td><td style="text-align: left; padding: 8px; white-space: nowrap; width: 80px; font-size: 11px; font-family: monospace;">${asn}</td><td style="text-align: left; padding: 8px; width: 150px;"><span style="display: inline-block; padding: 4px 8px; border-radius: 4px; font-size: 11px; color: #fff; background-color: ${logType.color}; white-space: nowrap;">${logType.text}</span></td><td style="text-align: left; padding: 8px; font-size: 11px; word-break: break-word; min-width: 300px;">${url}</td><td style="text-align: left; padding: 8px; font-size: 10px; color: #6b7280; min-width: 200px; word-break: break-word;">${ua}</td></tr>`;
+						html += `<tr style="border-bottom: 1px solid #f3f4f6;"><td style="text-align: left; padding: 8px; white-space: nowrap; width: 160px; font-size: 11px;">${escapeLogHtml(timeStr)}</td><td style="text-align: left; padding: 8px; font-family: monospace; font-size: 10px; white-space: nowrap; width: 120px; word-break: break-word;">${escapeLogHtml(ip)}</td><td style="text-align: left; padding: 8px; white-space: nowrap; width: 80px; font-size: 11px;">${escapeLogHtml(cc)}</td><td style="text-align: left; padding: 8px; white-space: nowrap; width: 80px; font-size: 11px; font-family: monospace;">${escapeLogHtml(asn)}</td><td style="text-align: left; padding: 8px; width: 150px;"><span style="display: inline-block; padding: 4px 8px; border-radius: 4px; font-size: 11px; color: #fff; background-color: ${escapeLogHtml(logType.color)}; white-space: nowrap;">${escapeLogHtml(logType.text)}</span></td><td style="text-align: left; padding: 8px; font-size: 11px; word-break: break-word; min-width: 300px;">${escapeLogHtml(url)}</td><td style="text-align: left; padding: 8px; font-size: 10px; color: #6b7280; min-width: 200px; word-break: break-word;">${escapeLogHtml(ua)}</td></tr>`;
 				});
 
 				html += '</tbody></table>';
@@ -36146,6 +36159,7 @@
 				});
 
 				clearTimeout(timeoutId);
+				if (!response.ok) throw new Error(await getHttpErrorMessage(response, '代理检测请求失败'));
 
 				const data = await response.json();
 
@@ -36154,14 +36168,14 @@
 					statusEl.style.background = 'linear-gradient(135deg, #ef4444 0, #dc2626 100%)';
 					statusEl.style.padding = '16px';
 					statusEl.style.borderRadius = '8px';
-					statusEl.innerHTML = '❌ <strong>后端版本过旧</strong><br/><small style="opacity: 0.9;">请升级 edgetunnel 代码</small>';
+					statusEl.innerHTML = '❌ <strong>检测响应格式无效</strong><br/><small style="opacity: 0.9;">后端未返回 success 字段</small>';
 					document.getElementById('proxyConfirmBtn').disabled = true;
 					document.getElementById('proxyConfirmBtn').style.opacity = '0.5';
 				} else if (data.success === false) {
 					statusEl.style.background = 'linear-gradient(135deg, #ef4444 0, #dc2626 100%)';
 					statusEl.style.padding = '16px';
 					statusEl.style.borderRadius = '8px';
-					statusEl.innerHTML = `❌ <strong>代理无效</strong><br/><small style="opacity: 0.9;">${data.error || '未知错误'}</small>`;
+					statusEl.innerHTML = `❌ <strong>代理无效</strong><br/><small style="opacity: 0.9;">${escapeMarkdownHtml(data.error || '代理检测未返回错误原因')}</small>`;
 					document.getElementById('proxyConfirmBtn').disabled = true;
 					document.getElementById('proxyConfirmBtn').style.opacity = '0.5';
 				} else if (data.success === true) {
@@ -37804,10 +37818,11 @@
 					signal: controller.signal
 				});
 				clearTimeout(timeoutId);
+				if (!response.ok) throw new Error(await getHttpErrorMessage(response, '链式代理检测请求失败'));
 
 				const data = await response.json();
 				if (!Object.prototype.hasOwnProperty.call(data, 'success')) {
-					showChainProxyStatus('❌ <strong>后端版本过旧</strong><br><small style="opacity: 0.9;">请升级 edgetunnel 代码</small>', 'error', true);
+					showChainProxyStatus('❌ <strong>检测响应格式无效</strong><br><small style="opacity: 0.9;">后端未返回 success 字段</small>', 'error', true);
 					return;
 				}
 
@@ -38935,8 +38950,8 @@
 						location.reload();
 					}, 1000);
 				} else {
-					const errorData = await response.json();
-					showToast('❌ 保存失败: ' + (errorData.error || '未知错误'), 'error');
+					const errorData = await response.clone().json().catch(() => ({}));
+					showToast('❌ 保存失败: ' + (errorData.error || errorData.msg || errorData.message || await getHttpErrorMessage(response, '保存 Telegram 配置失败')), 'error');
 					confirmBtn.disabled = false;
 					confirmBtn.textContent = '保存';
 				}
@@ -38956,8 +38971,6 @@
 			updateCloudflareAuthMethod();
 
 			// 清空输入框
-			document.getElementById('cloudflareEmail').value = '';
-			document.getElementById('cloudflareGlobalAPIKey').value = '';
 			document.getElementById('cloudflareAccountID').value = '';
 			document.getElementById('cloudflareAPIToken').value = '';
 			document.getElementById('cloudflareUsageAPI').value = '';
@@ -38975,14 +38988,11 @@
 			const method = document.getElementById('cloudflareAuthMethod').value;
 
 			// 隐藏所有方案的输入框
-			document.getElementById('cloudflareEmailSection').style.display = 'none';
 			document.getElementById('cloudflareAccountIDSection').style.display = 'none';
 			document.getElementById('cloudflareUsageAPISection').style.display = 'none';
 
 			// 显示选中方案的输入框
-			if (method === 'email') {
-				document.getElementById('cloudflareEmailSection').style.display = 'block';
-			} else if (method === 'accountid') {
+			if (method === 'accountid') {
 				document.getElementById('cloudflareAccountIDSection').style.display = 'block';
 			} else if (method === 'usageapi') {
 				document.getElementById('cloudflareUsageAPISection').style.display = 'block';
@@ -39002,8 +39012,6 @@
 			document.getElementById('cloudflareConfigModal').classList.remove('show');
 
 			// 清空输入框和状态
-			document.getElementById('cloudflareEmail').value = '';
-			document.getElementById('cloudflareGlobalAPIKey').value = '';
 			document.getElementById('cloudflareAccountID').value = '';
 			document.getElementById('cloudflareAPIToken').value = '';
 			document.getElementById('cloudflareUsageAPI').value = '';
@@ -39014,28 +39022,14 @@
 		// 测试 Cloudflare 连接
 		async function testCloudflareConfig() {
 			const method = document.getElementById('cloudflareAuthMethod').value;
-			let email = '', globalAPIKey = '', accountID = '', apiToken = '', usageAPI = '';
+			let accountID = '', apiToken = '', usageAPI = '';
 
 			const statusEl = document.getElementById('cloudflareStatus');
 			const confirmBtn = document.getElementById('cloudflareConfirmBtn');
 			const testBtn = event.target;
 
 			// 根据选择的方案获取输入值
-			if (method === 'email') {
-				email = document.getElementById('cloudflareEmail').value.trim();
-				globalAPIKey = document.getElementById('cloudflareGlobalAPIKey').value.trim();
-
-				if (!email || !globalAPIKey) {
-					statusEl.textContent = '❌ 请填写 Email 和 Global API Key';
-					statusEl.style.display = 'block';
-					statusEl.style.background = 'linear-gradient(135deg, #ef4444 0, #dc2626 100%)';
-					statusEl.style.color = '#fff';
-					confirmBtn.disabled = true;
-					confirmBtn.style.opacity = '0.5';
-					confirmBtn.dataset.testPassed = 'false';
-					return;
-				}
-			} else if (method === 'accountid') {
+			if (method === 'accountid') {
 				accountID = document.getElementById('cloudflareAccountID').value.trim();
 				apiToken = document.getElementById('cloudflareAPIToken').value.trim();
 
@@ -39077,21 +39071,15 @@
 					// UsageAPI 方案：直接请求外部 API
 					response = await fetch(usageAPI);
 				} else {
-					// 构建请求 URL
-					let queryParams = new URLSearchParams();
-					if (method === 'email') {
-						queryParams.append('Email', email);
-						queryParams.append('GlobalAPIKey', globalAPIKey);
-					} else if (method === 'accountid') {
-						queryParams.append('AccountID', accountID);
-						queryParams.append('APIToken', apiToken);
-					}
-
-					response = await fetch('/admin/getCloudflareUsage?' + queryParams.toString());
+					response = await fetch('/admin/getCloudflareUsage', {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ AccountID: accountID, APIToken: apiToken })
+					});
 				}
 
 				if (!response.ok) {
-					throw new Error('请求失败 (HTTP ' + response.status + ')');
+					throw new Error(await getHttpErrorMessage(response, 'Cloudflare 用量查询失败'));
 				}
 
 				const data = await response.json();
@@ -39108,8 +39096,6 @@
 
 					// 保存验证通过的数据供后续保存使用
 					confirmBtn.dataset.method = method;
-					confirmBtn.dataset.email = email;
-					confirmBtn.dataset.globalAPIKey = globalAPIKey;
 					confirmBtn.dataset.accountID = accountID;
 					confirmBtn.dataset.apiToken = apiToken;
 					confirmBtn.dataset.usageAPI = usageAPI;
@@ -39143,8 +39129,6 @@
 			}
 
 			const method = confirmBtn.dataset.method;
-			const email = confirmBtn.dataset.email || '';
-			const globalAPIKey = confirmBtn.dataset.globalAPIKey || '';
 			const accountID = confirmBtn.dataset.accountID || '';
 			const apiToken = confirmBtn.dataset.apiToken || '';
 			const usageAPI = confirmBtn.dataset.usageAPI || '';
@@ -39157,16 +39141,12 @@
 				let payload;
 				if (method === 'usageapi') {
 					payload = {
-						Email: null,
-						GlobalAPIKey: null,
 						AccountID: null,
 						APIToken: null,
 						UsageAPI: usageAPI
 					};
 				} else {
 					payload = {
-						Email: method === 'email' ? email : null,
-						GlobalAPIKey: method === 'email' ? globalAPIKey : null,
 						AccountID: method === 'accountid' ? accountID : null,
 						APIToken: method === 'accountid' ? apiToken : null,
 						UsageAPI: null
@@ -39191,8 +39171,8 @@
 						location.reload();
 					}, 1000);
 				} else {
-					const errorData = await response.json();
-					showToast('❌ 保存失败: ' + (errorData.error || '未知错误'), 'error');
+					const errorData = await response.clone().json().catch(() => ({}));
+					showToast('❌ 保存失败: ' + (errorData.error || errorData.msg || errorData.message || await getHttpErrorMessage(response, '保存 Cloudflare 配置失败')), 'error');
 					confirmBtn.disabled = false;
 					confirmBtn.textContent = '保存';
 				}
@@ -39217,7 +39197,7 @@
 					body: JSON.stringify(currentConfig)
 				});
 
-				if (!response.ok) throw new Error('保存失败');
+				if (!response.ok) throw new Error(await getHttpErrorMessage(response, '保存配置失败'));
 
 				showToast('✅ 启用状态已保存', 'success');
 				modifiedSections.delete('notification');
@@ -39247,7 +39227,7 @@
 					body: JSON.stringify({ init: true })
 				});
 
-				const data = await response.json();
+				const data = await response.clone().json().catch(() => ({}));
 
 				if (response.ok && data.success) {
 					closeClearTelegramModal();
@@ -39256,7 +39236,7 @@
 						location.reload();
 					}, 1000);
 				} else {
-					showToast('❌ 清除失败: ' + (data.message || '未知错误'), 'error');
+					showToast('❌ 清除失败: ' + (data.error || data.msg || data.message || await getHttpErrorMessage(response, '清除 Telegram 配置失败')), 'error');
 				}
 			} catch (error) {
 				showToast('❌ 清除出错: ' + error.message, 'error');
@@ -39282,7 +39262,7 @@
 					body: JSON.stringify({ init: true })
 				});
 
-				const data = await response.json();
+				const data = await response.clone().json().catch(() => ({}));
 
 				if (response.ok && data.success) {
 					closeClearCloudflareModal();
@@ -39291,7 +39271,7 @@
 						location.reload();
 					}, 1000);
 				} else {
-					showToast('❌ 清除失败: ' + (data.message || '未知错误'), 'error');
+					showToast('❌ 清除失败: ' + (data.error || data.msg || data.message || await getHttpErrorMessage(response, '清除 Cloudflare 配置失败')), 'error');
 				}
 			} catch (error) {
 				showToast('❌ 清除出错: ' + error.message, 'error');
@@ -44155,7 +44135,7 @@
 				},
 				body: JSON.stringify(config)
 			});
-			if (!response.ok) throw new Error('保存失败');
+			if (!response.ok) throw new Error(await getHttpErrorMessage(response, '保存节点配置失败'));
 		}
 
 		// 切换模板并提交成功后，按 currentConfig 把「详细配置」相关控件刷成新值。
